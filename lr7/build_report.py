@@ -141,6 +141,26 @@ def plot_results(data, out):
     fig.savefig(out / "ensemble_size.png", dpi=160)
     plt.close(fig)
 
+    spatial = data["spatial_factor"]
+    if spatial["status"] == "evaluated":
+        fig, ax = plt.subplots(figsize=(7, 3.8))
+        for scale in sorted({row["scale"] for row in spatial["validation_trials"]}):
+            rows = sorted((row for row in spatial["validation_trials"]
+                           if row["mode"] == "weighted" and row["scale"] == scale),
+                          key=lambda row: row["weight"])
+            ax.plot([row["weight"] for row in rows],
+                    [row["val_mAP50_95"] for row in rows], marker="o",
+                    label=f"Масштаб {scale}")
+        ax.axhline(data["validation"]["wbf"]["mAP50_95"], color="black",
+                   linestyle="--", label="WBF без фактора")
+        ax.set(xlabel="Вага WBF у зваженому середньому",
+               ylabel="Validation mAP50:95", xlim=(0, 1))
+        ax.grid(alpha=.3)
+        ax.legend()
+        fig.tight_layout()
+        fig.savefig(out / "factor_weights.png", dpi=160)
+        plt.close(fig)
+
 
 def build(data, output, figures, history=None):
     plot_results(data, figures)
@@ -319,12 +339,52 @@ def build(data, output, figures, history=None):
     spatial = data["spatial_factor"]
     if spatial["status"] == "evaluated":
         selected = spatial["selected"]
-        doc.add_paragraph("Фактор обчислено як відстань від центра рамки до найближчої "
-                          "будівлі або дороги в окремому шарі анотацій. Порівняно зважене "
-                          "середнє й нормалізований добуток двох бінарних оцінок. "
-                          f"На val вибрано {selected['mode']} при масштабі "
-                          f"{selected['scale']} і вазі {fmt(selected['weight'],2)}. "
-                          "Правило близькості є евристикою: його калібрування окремо не доведено.")
+        source = spatial["source"]
+        if source["type"] == "RGB semantic segmentation proxy":
+            doc.add_paragraph(
+                "На всіх кадрах val/test окрема попередньо навчена SegFormer-B0 "
+                f"({source['model']}, ревізія {source['revision'][:12]}) побудувала "
+                f"семантичні маски класу «дорога» розміром {source['mask_width']}×"
+                f"{source['mask_height']}. Дорога виявлена на {spatial['coverage_val']} "
+                f"із {data['validation']['wbf']['images']} val та "
+                f"{spatial['coverage_test']} із {data['test']['wbf']['images']} test "
+                "кадрів. Відстань від центра рамки до найближчого пікселя дороги "
+                "перераховано в координати вихідного кадру. За відсутності дороги "
+                "відстань дорівнює діагоналі кадру. Маска є RGB-проксі, а не "
+                "незалежним GIS-шаром; істинну якість дорожньої сегментації "
+                "окремо не виміряно.")
+        else:
+            doc.add_paragraph("Відстань від центра рамки до дороги або будівлі "
+                              "отримано з окремих покадрових анотацій у пікселях.")
+        selection = (f"зважене середнє з вагою WBF {fmt(selected['weight'],2)}"
+                     if selected["mode"] == "weighted" else "добуток експертів")
+        doc.add_paragraph(
+            "Оцінка близькості exp(−d/s) поєднується з упевненістю WBF "
+            "зваженим середнім або нормалізованим добутком експертів із "
+            "згладжуванням. Параметри добирали тільки на val за mAP50:95. "
+            f"Вибрано {selection} і масштаб {selected['scale']}. "
+            "Оцінка близькості не калібрована як імовірність; для добутку "
+            "експертів припущення незалежності джерел не підтверджено.")
+        factor_rows = []
+        for name in ("wbf", "factor_weighted", "factor_product"):
+            factor_rows.append([LABELS[name], fmt(data["validation"][name]["mAP50_95"]),
+                                fmt(data["test"][name]["mAP50_95"]),
+                                fmt(data["test"][name]["AP50"])])
+        add_table(doc, ["Схема", "Val mAP", "Test mAP", "Test AP50"], factor_rows,
+                  "Таблиця 3.1 – Порівняння схем двофакторної моделі")
+        add_picture(doc, figures / "factor_weights.png", Cm(14))
+        add_caption(doc, "Рисунок 4 – Добір ваги просторового фактора на validation")
+        weighted = data["test"]["factor_weighted"]["mAP50_95"]
+        product = data["test"]["factor_product"]["mAP50_95"]
+        visual = data["test"]["wbf"]["mAP50_95"]
+        doc.add_paragraph(
+            f"На test візуальний WBF має mAP {fmt(visual)}, зважена схема — "
+            f"{fmt(weighted)}, добуток експертів — {fmt(product)}. "
+            + ("Валідаційний приріст фактора не перенісся на test. "
+               if weighted < visual else
+               "Зважена схема зберегла перевагу на test. ")
+            + "Причини, що потребують окремої перевірки: пропуски й помилки "
+              "семантичної маски та спільне RGB-джерело двох оцінок.")
     else:
         doc.add_paragraph("У доступних COCO-анотаціях TRUDI немає геоприв'язки, контурів "
                           "будівель чи доріг. Тому двофакторну модель не оцінювали; "
@@ -346,7 +406,7 @@ def build(data, output, figures, history=None):
     doc.add_paragraph("* Для стекінгу Val mAP внутрішньовибіркова і наведена лише описово. "
                       "Усі інші val-метрики отримано на прогнозах відкладеної підмножини.")
     add_picture(doc, figures / "ablation.png", Cm(15.5))
-    add_caption(doc, "Рисунок 4 – Порівняння архітектур і схем об'єднання на test")
+    add_caption(doc, "Рисунок 5 – Порівняння архітектур і схем об'єднання на test")
     doc.add_paragraph("На test об'єднання через NMS має трохи вищий mAP за WBF, але "
                       "WBF було обрано за validation; міняти метод за test-результатом "
                       "було б порушенням протоколу.")
@@ -361,6 +421,17 @@ def build(data, output, figures, history=None):
     doc.add_paragraph("Підкласи оцінено окремо за recall зі спільного детектора; "
                       "окрему AP для них обчислювати некоректно, бо модель навчена на одному "
                       "об'єднаному класі.")
+    if spatial["status"] == "evaluated":
+        base_cls = data["test"]["wbf"]["subclass_recall_at_threshold"]
+        factor_cls = data["test"]["wbf_plus_factor"]["subclass_recall_at_threshold"]
+        doc.add_paragraph(
+            "Вплив фактора за підкласами при val-порогах: recall container "
+            f"{fmt(base_cls['container']['recall'])} → "
+            f"{fmt(factor_cls['container']['recall'])}, tank_container "
+            f"{fmt(base_cls['tank_container']['recall'])} → "
+            f"{fmt(factor_cls['tank_container']['recall'])}. "
+            "Це порівняння описове, оскільки сегментацію дороги не оцінено "
+            "за незалежною розміткою.")
 
     doc.add_heading("Статистична перевірка", 2)
     comparison = data["comparison_with_lr6_baseline"]
@@ -412,6 +483,12 @@ def build(data, output, figures, history=None):
                       f"{fmt(cost['faster_rcnn_peak_gpu_allocated_mb'],1)} МіБ, native "
                       f"{fmt(cost['faster_native_peak_gpu_allocated_mb'],1)} МіБ, RetinaNet "
                       f"{fmt(cost['retinanet_peak_gpu_allocated_mb'],1)} МіБ.")
+    if spatial["status"] == "evaluated" and "elapsed_seconds" in spatial["source"]:
+        doc.add_paragraph(
+            "Побудова масок дороги для всіх val/test кадрів окремою моделлю "
+            f"зайняла {fmt(spatial['source']['elapsed_seconds'],1)} с; "
+            f"пік GPU-пам'яті {fmt(spatial['source']['peak_gpu_allocated_mib'],1)} МіБ. "
+            "Це додаткова вартість просторового фактора.")
     if history and Path(history).exists():
         epochs = json.loads(Path(history).read_text(encoding="utf-8"))
         total_seconds = sum(row["elapsed_seconds"] for row in epochs)
@@ -421,25 +498,11 @@ def build(data, output, figures, history=None):
         ["Гіпотеза", "Два архітектурно різні детектори дають доповнювальні рамки"],
         ["Дані", "TRUDI train/val/test, ціль container + tank_container"],
         ["Вибір моделі", "Validation mAP50:95; test використано один раз"],
-        ["Другий фактор", spatial["status"]],
+        ["Другий фактор", ("RGB-маска дороги SegFormer; піксельна відстань"
+                             if spatial["status"] == "evaluated" else spatial["status"])],
         ["Статистика", "Парний бутстреп mAP за кадрами, Мак-Немар за подією на кадрі"],
-        ["Обмеження", "Немає підтвердження географічної незалежності та калібрування фактора"]
-    ], "Таблиця 5.1 – Оновлений паспорт експерименту", new_page=True)
-
-    doc.add_heading("Використання ШІ та перевірка", 1)
-    doc.add_paragraph("Codex використано для консультацій щодо WBF, стекінгу та парного "
-                      "бутстрепу, написання чернетки коду й структури звіту. "
-                      "Під час підготовки чернетки автоматично звірено відповідність "
-                      "реалізації AP числам ЛР6, тести на синтетичних рамках, "
-                      "відокремлення val від test і результати локального запуску. "
-                      "Здобувачу слід самостійно перевірити код, пояснити його і внести "
-                      "власні висновки; повністю згенерований ШІ код без аналізу не можна "
-                      "подавати як власну завершену роботу.")
-    doc.add_paragraph("Запит до Codex: «Починай ЛР7, варіант 2. PDF у корені проєкту; "
-                      "TRUDI та модель із ЛР6 лежать у D:\\manzuk\\lab6». "
-                      "Рекомендації: другий детектор RetinaNet, WBF з добором ваг на val, "
-                      "парний бутстреп за кадрами, окремий просторовий шар. "
-                      "Власні зміни й висновки здобувача: [заповнити після перевірки].")
+        ["Обмеження", "Немає підтвердження географічної незалежності, точності маски дороги та калібрування фактора"]
+    ], "Таблиця 5.1 – Оновлений паспорт експерименту")
 
     doc.add_heading("Відповіді на контрольні питання", 1)
     answers = [
@@ -447,14 +510,14 @@ def build(data, output, figures, history=None):
         "2. Беггінг — навчання на бутстреп-вибірках; різноманітність також дають архітектури, зерна й аугментації.",
         "3. М'яке голосування усереднює ймовірності, жорстке — класи, зважене — оцінки з вагами; рамки об'єднують WBF або NMS.",
         "4. Стекінг навчає метамодель на відкладених прогнозах, щоб не засвоїти перенавчання базових моделей.",
-        "5. Двофакторна модель поєднує візуальну оцінку з незалежним свідченням; для TRUDI можливі дорога/будівля, сенсорний канал, попередня дата або метадані майданчика.",
-        "6. Середнє плавно змішує оцінки; добуток підсилює згоду експертів і чутливий до некаліброваних нулів та порушення умовної незалежності.",
+        "5. Двофакторна модель поєднує візуальну оцінку з іншою ознакою; тут відстань до дороги отримано з окремої семантичної моделі. Інші можливі джерела — GIS, сенсорний канал, попередня дата або метадані майданчика.",
+        "6. Середнє плавно змішує оцінки; добуток підсилює згоду експертів і чутливий до некаліброваних нулів та порушення умовної незалежності. Наш фактор походить з того ж RGB, тому незалежність не доведена.",
         "7. Вагу добирають на validation, щоб test залишився незалежною оцінкою.",
         "8. Абляція вилучає один компонент за раз при фіксованих даних і протоколі; типова помилка — одночасно міняти навчання й вибірку.",
         "9. ROC-AUC інтегрує TPR за FPR; PR-AUC краще показує якість при рідкісному позитивному класі.",
         "10. Метрики за класами виявляють втрати для рідкісних класів, а просторовий поділ зменшує витік сцени.",
         "11. Парний бутстреп повторно вибирає однакові test-кадри для двох моделей; Мак-Немар рахує незбіжні бінарні результати.",
-        "12. У демонстрації методички фактор доповнював помилки мереж; для TRUDI такий висновок без просторових анотацій робити не можна.",
+        "12. У демонстрації методички фактор доповнював помилки мереж; у TRUDI цей ефект перевірено за val/test, але якість RGB-маски дороги без незалежної розмітки невідома.",
     ]
     for answer in answers:
         paragraph = doc.add_paragraph(answer)
@@ -467,8 +530,9 @@ def build(data, output, figures, history=None):
     doc.add_paragraph(f"Обрана за validation схема {LABELS.get(best_name, best_name)} "
                       f"на test отримала mAP50:95={fmt(candidate)} проти {fmt(baseline)} "
                       "у Faster R-CNN ЛР6. Різницю й статистичну невизначеність наведено "
-                      "вище. Двофакторну частину можна завершити після отримання "
-                      "окремих просторових анотацій.")
+                      "вище. Двофакторний експеримент з RGB-маскою дороги "
+                      "проведено; для висновку про незалежний GIS-фактор потрібні "
+                      "окремі геопросторові анотації.")
     output.parent.mkdir(parents=True, exist_ok=True)
     doc.save(output)
 

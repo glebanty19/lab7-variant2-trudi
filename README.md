@@ -26,8 +26,10 @@ python lr7/train_retinanet.py evaluate --checkpoint runs/retinanet_head/best.pt 
 python lr7/train_retinanet.py evaluate --checkpoint runs/retinanet_head/best.pt --split test --score-thresh 0.001 --max-detections 1000 --output runs/retinanet_head/test_predictions.json.gz
 python lr7/benchmark_faster.py
 python lr7/benchmark_faster.py --checkpoint ../lab6/lab4/runs/trudi_lr4_continue_native/best.pt --output results/faster_native_cost.json
-python lr7/analyze.py --retina-val runs/retinanet_head/val_broad1000_predictions.json.gz --retina-test runs/retinanet_head/test_predictions.json.gz
+python lr7/segment_context.py
+python lr7/analyze.py --retina-val runs/retinanet_head/val_broad1000_predictions.json.gz --retina-test runs/retinanet_head/test_predictions.json.gz --spatial results/context_masks.npz --spatial-kind road
 python lr7/build_report.py --history runs/retinanet_head/history.json
+python lr7/export_predictions.py
 ```
 
 Для контрольного порівняння також виконано повне донавчання: 2 епохи в
@@ -36,21 +38,37 @@ python lr7/build_report.py --history runs/retinanet_head/history.json
 продовження з нового стану оптимізації. Вибрано режим із зафіксованим backbone
 за validation mAP. Якщо модель продовжена окремим запуском, використовуйте
 `--resume` і новий `--output` та вкажіть відповідні файли в `analyze.py`.
-Результати аналізу:
-`results/analysis.json` і `results/*_test_predictions.json.gz`. Показник AP є
+Результати аналізу: `results/analysis.json` і
+`results/*_test_predictions.json.gz`. `lr7/export_predictions.py` готує локально
+`submission/test_predictions/` з прогнозами унікальних конфігурацій на 75 test
+кадрах та `submission/manifest.json` з контрольними сумами. Ці файли містять
+лише прогнози й назви конфігурацій; COCO ground truth, зображення, checkpoint,
+локальні шляхи та проміжні маски до репозиторію не входять. Публікацію
+підготовлених прогнозів у відкритому репозиторії поки не виконано. Показник AP є
 101-точковим COCO-подібним обчисленням із ЛР6, а не `pycocotools` COCOeval.
-Публічний репозиторій містить код і тести. Створені локально test-прогнози,
-підсумковий JSON, журнали, великі зображення, ваги моделей, PDF-завдання та
-DOCX-звіт не завантажуються до нього.
+DOCX-звіт надається окремим файлом.
 Для WBF та NMS використано до 150 найвпевненіших рамок на детектор і кадр.
 Бутстреп повторно вибирає **кадри**; тест Мак-Немара порівнює правильність
 бінарного рішення «на кадрі є контейнер» при фіксованих val-порогах.
 
 ## Просторовий фактор
 
-У локальних COCO-файлах TRUDI немає геоприв'язки, контурів будівель чи доріг.
-`lr7/spatial_factor.py` приймає окремі покадрові анотації в координатах
-оригінального кадру, наприклад:
+У COCO-файлах TRUDI немає геоприв'язки, контурів будівель чи доріг. Тому
+`lr7/segment_context.py` запускає окрему попередньо навчену
+[SegFormer-B0 ADE20K](https://huggingface.co/nvidia/segformer-b0-finetuned-ade-512-512)
+з фіксованою ревізією `489d5cd81a0b59fab9b7ea758d3548ebe99677da`.
+Вона дає грубу RGB-маску класу `road` (128×128) для кожного кадру. Відстань від
+центра рамки до найближчого дорожнього пікселя задає просторовий фактор.
+Якщо дороги не знайдено, відстань дорівнює діагоналі кадру. На val за mAP
+добираються масштаб і вага зваженого середнього; додатково оцінюється
+нормалізований добуток експертів. На 56/77 val і 53/75 test кадрах модель
+позначила хоча б один піксель дороги. На val фактор трохи підвищив mAP, а на
+test погіршив його. Маска походить з того самого RGB і не є незалежним GIS
+джерелом; її точність за дорожніми GT-масками невідома, тому причинного
+пояснення результату немає.
+
+Для порівняння з незалежним просторовим джерелом `lr7/spatial_factor.py`
+також приймає окремі покадрові анотації в координатах вихідного кадру:
 
 ```json
 {
@@ -66,9 +84,7 @@ DOCX-звіт не завантажуються до нього.
 Параметри добираються на val. Це евристична оцінка близькості, її не можна
 називати відкаліброваною ймовірністю без окремої перевірки.
 
-Без окремих просторових анотацій аналіз записує `spatial_factor.status` як
-`unavailable`; двофакторні числа не генеруються. Кадри TRUDI переважно показують
-вантажні контейнери, тому результати не слід інтерпретувати як детекцію
+Кадри TRUDI переважно показують вантажні контейнери, тому результати не слід інтерпретувати як детекцію
 спеціалізованих контейнерів для відходів. Розбиття взято з датасету; незалежність
 географічних локацій цими COCO-файлами не підтверджується.
 

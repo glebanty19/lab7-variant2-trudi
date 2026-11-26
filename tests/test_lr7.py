@@ -1,6 +1,9 @@
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+
+import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lr7"))
 
@@ -49,6 +52,26 @@ class Lab7Checks(unittest.TestCase):
                                {"1": (100, 100), "2": (100, 100)}, mode="product")
         self.assertTrue(0 <= weighted[0]["scores"][0] <= 1)
         self.assertTrue(0 <= product[0]["scores"][0] <= 1)
+
+    def test_semantic_road_mask_changes_score_by_distance(self):
+        mask = np.zeros((10, 10), dtype=np.uint8)
+        mask[:, 0] = 1
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "context.npz"
+            np.savez_compressed(path, keys=np.asarray(["val:1"]),
+                                widths=np.asarray([100]), heights=np.asarray([100]),
+                                road_masks=np.asarray([mask]),
+                                building_masks=np.asarray([np.zeros_like(mask)]))
+            spatial = load_spatial(path, "val", ["1"])
+            near = distance_to_context([0, 40, 10, 50], spatial["1"])
+            far = distance_to_context([80, 40, 90, 50], spatial["1"])
+            self.assertLess(near, far)
+            predictions = [{"image_id": "1", "boxes": [[0, 40, 10, 50],
+                                                          [80, 40, 90, 50]],
+                            "scores": [.5, .5], "labels": [1, 1]}]
+            scores = apply_factor(predictions, spatial, {"1": (100, 100)},
+                                  weight=.5)[0]["scores"]
+            self.assertGreater(scores[0], scores[1])
 
     def test_mcnemar_uses_paired_image_outcome(self):
         a = [{"image_id": "a", "scores": [.8]}, {"image_id": "b", "scores": []},

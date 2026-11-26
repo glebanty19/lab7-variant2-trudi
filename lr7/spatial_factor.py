@@ -13,8 +13,40 @@ import json
 import math
 from pathlib import Path
 
+import numpy as np
+from scipy.ndimage import distance_transform_edt
 
-def load_spatial(path: Path, split: str, image_ids):
+
+def load_spatial(path: Path, split: str, image_ids, *, kind="road"):
+    if Path(path).suffix.lower() == ".npz":
+        if kind not in ("road", "building", "road_or_building"):
+            raise ValueError(f"Unknown semantic context: {kind}")
+        with np.load(path, allow_pickle=False) as content:
+            keys = content["keys"].tolist()
+            indices = {key: i for i, key in enumerate(keys)}
+            road = content["road_masks"]
+            building = content["building_masks"]
+            widths, heights = content["widths"], content["heights"]
+            missing = set(image_ids) - {key.split(":", 1)[1] for key in keys
+                                        if key.startswith(split + ":")}
+            if missing:
+                raise ValueError(f"Missing {split} semantic masks for {len(missing)} images")
+            result = {}
+            for iid in image_ids:
+                index = indices[f"{split}:{iid}"]
+                mask = (road[index] if kind == "road" else building[index]
+                        if kind == "building" else road[index] | building[index]).astype(bool)
+                height, width = mask.shape
+                image_width, image_height = int(widths[index]), int(heights[index])
+                if mask.any():
+                    distances = distance_transform_edt(
+                        ~mask, sampling=(image_height / height, image_width / width))
+                else:
+                    distances = np.full(mask.shape, math.hypot(image_width, image_height))
+                result[iid] = {"distance_map": distances.astype(np.float32),
+                               "image_width": image_width, "image_height": image_height,
+                               "visible_pixels": int(mask.sum())}
+            return result
     spatial = json.loads(Path(path).read_text(encoding="utf-8"))
     if split not in spatial:
         raise ValueError(f"Spatial file has no {split} split")
@@ -50,6 +82,13 @@ def inside_polygon(point, polygon):
 
 def distance_to_context(box, annotation):
     point = ((box[0] + box[2]) / 2, (box[1] + box[3]) / 2)
+    if "distance_map" in annotation:
+        grid = annotation["distance_map"]
+        row = min(grid.shape[0] - 1, max(0, int(point[1] * grid.shape[0] /
+                                                   annotation["image_height"])))
+        col = min(grid.shape[1] - 1, max(0, int(point[0] * grid.shape[1] /
+                                                   annotation["image_width"])))
+        return float(grid[row, col])
     distances = []
     for line in annotation.get("roads", []):
         if len(line) >= 2:

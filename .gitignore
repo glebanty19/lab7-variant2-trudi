@@ -7,3 +7,4 @@ runs/
 results/
 *.docx
 .venv/
+.hf_cache/

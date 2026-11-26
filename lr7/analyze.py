@@ -142,7 +142,9 @@ def best_spatial(val_preds, val_truths, val_spatial, val_sizes):
     best = None
     trials = []
     for scale in (100, 250, 500):
-        for mode, weight in [("product", 1.0)] + [("weighted", w) for w in (.25, .5, .75, .9)]:
+        for mode, weight in [("product", 1.0)] + [
+            ("weighted", w) for w in (0.0, .25, .5, .75, .9, 1.0)
+        ]:
             preds = apply_factor(val_preds, val_spatial, val_sizes,
                                  scale=scale, mode=mode, weight=weight)
             score = measurements(preds, val_truths)[0]["mAP50_95"]
@@ -164,6 +166,8 @@ def main():
     parser.add_argument("--retina-test", type=Path, default=Path("runs/retinanet/test_predictions.json.gz"))
     parser.add_argument("--data", type=Path, default=DEFAULT_DATA)
     parser.add_argument("--spatial", type=Path, default=None)
+    parser.add_argument("--spatial-kind", choices=("road", "building", "road_or_building"),
+                        default="road")
     parser.add_argument("--output", type=Path, default=Path("results"))
     parser.add_argument("--bootstrap", type=int, default=1000)
     parser.add_argument("--faster-cost", type=Path, default=Path("results/faster_rcnn_cost.json"))
@@ -230,8 +234,10 @@ def main():
                    "stacking": test_stack}
     spatial_info = {"status": "unavailable: no independent road/building annotations"}
     if args.spatial is not None:
-        val_spatial = load_spatial(args.spatial, "val", val_truths)
-        test_spatial = load_spatial(args.spatial, "test", test_truths)
+        val_spatial = load_spatial(args.spatial, "val", val_truths,
+                                   kind=args.spatial_kind)
+        test_spatial = load_spatial(args.spatial, "test", test_truths,
+                                    kind=args.spatial_kind)
         chosen_factor, trials = best_spatial(val_wbf, val_truths, val_spatial,
                                              sizes(args.data, "val"))
         config = {k: chosen_factor[k] for k in ("mode", "weight", "scale")}
@@ -258,7 +264,25 @@ def main():
                                             sizes(args.data, "val"), **params)
             test_config[name] = apply_factor(test_wbf, test_spatial,
                                              sizes(args.data, "test"), **params)
+        source = {"type": "manual polygons and polylines"}
+        if args.spatial.suffix.lower() == ".npz":
+            with np.load(args.spatial, allow_pickle=False) as masks:
+                source = {"type": "RGB semantic segmentation proxy",
+                          "model": str(masks["model"].item()),
+                          "revision": str(masks["revision"].item()),
+                          "class": args.spatial_kind,
+                          "mask_height": int(masks["road_masks"].shape[1]),
+                          "mask_width": int(masks["road_masks"].shape[2])}
+                if "elapsed_seconds" in masks.files:
+                    source["elapsed_seconds"] = float(masks["elapsed_seconds"].item())
+                    source["peak_gpu_allocated_mib"] = float(
+                        masks["peak_gpu_allocated_mib"].item())
         spatial_info = {"status": "evaluated", "file": str(args.spatial),
+                        "source": source,
+                        "coverage_val": sum(x.get("visible_pixels", 1) > 0
+                                            for x in val_spatial.values()),
+                        "coverage_test": sum(x.get("visible_pixels", 1) > 0
+                                             for x in test_spatial.values()),
                         "selected": chosen_factor, "validation_trials": trials}
 
     val_results = {}
