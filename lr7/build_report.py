@@ -9,11 +9,12 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from docx import Document
-from docx.shared import Cm, Pt
+from docx.shared import Cm, Pt, RGBColor
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.enum.table import WD_TABLE_ALIGNMENT, WD_CELL_VERTICAL_ALIGNMENT
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
+from docx.opc.constants import RELATIONSHIP_TYPE as RT
 
 
 LABELS = {"faster_rcnn": "Faster R-CNN (ЛР6)",
@@ -26,6 +27,27 @@ LABELS = {"faster_rcnn": "Faster R-CNN (ЛР6)",
           "retina_plus_factor": "RetinaNet + фактор",
           "factor_weighted": "WBF + фактор, середнє",
           "factor_product": "WBF + фактор, добуток"}
+REPOSITORY_URL = "https://github.com/glebanty19/lab7-variant2-trudi"
+
+
+def add_external_link(paragraph, label, url):
+    relationship_id = paragraph.part.relate_to(url, RT.HYPERLINK, is_external=True)
+    hyperlink = OxmlElement("w:hyperlink")
+    hyperlink.set(qn("r:id"), relationship_id)
+    run = OxmlElement("w:r")
+    properties = OxmlElement("w:rPr")
+    color = OxmlElement("w:color")
+    color.set(qn("w:val"), "0563C1")
+    underline = OxmlElement("w:u")
+    underline.set(qn("w:val"), "single")
+    properties.append(color)
+    properties.append(underline)
+    run.append(properties)
+    text_element = OxmlElement("w:t")
+    text_element.text = label
+    run.append(text_element)
+    hyperlink.append(run)
+    paragraph._p.append(hyperlink)
 
 
 def add_caption(doc, text, *, before_table=False, new_page=False):
@@ -174,6 +196,7 @@ def build(data, output, figures, history=None):
     heading.font.name = "Times New Roman"
     heading.font.size = Pt(14)
     heading.font.bold = True
+    heading.font.color.rgb = RGBColor(0, 0, 0)
     heading.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER
     heading.paragraph_format.space_before = Pt(18)
     heading.paragraph_format.space_after = Pt(6)
@@ -181,6 +204,7 @@ def build(data, output, figures, history=None):
     subheading.font.name = "Times New Roman"
     subheading.font.size = Pt(14)
     subheading.font.bold = True
+    subheading.font.color.rgb = RGBColor(0, 0, 0)
     subheading.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER
 
     def title_line(text, *, size=None, bold=False, after=0):
@@ -201,7 +225,10 @@ def build(data, output, figures, history=None):
     title_line("з дисципліни «Штучний інтелект для циркулярної економіки»", size=16)
     title_line("на тему «Ансамблева або двофакторна модель: детектування контейнерів TRUDI (варіант 2)»", size=16, after=24)
     for line in ("Виконав:", "студент групи КНм-26-1", "Бондар Глєб Ігорович"):
-        paragraph = doc.add_paragraph(line)
+        paragraph = doc.add_paragraph()
+        run = paragraph.add_run(line)
+        if line.startswith("студент"):
+            run.italic = True
         paragraph.paragraph_format.first_line_indent = Cm(0)
         paragraph.paragraph_format.left_indent = Cm(10)
         paragraph.alignment = WD_ALIGN_PARAGRAPH.LEFT
@@ -216,11 +243,13 @@ def build(data, output, figures, history=None):
     purpose.add_run("побудувати й перевірити ансамбль детекторів контейнерів, "
                     "порівняти WBF, NMS і стекінг, оцінити просторовий фактор "
                     "та статистичну невизначеність результатів.")
+    repository_paragraph = doc.add_paragraph()
+    repository_paragraph.add_run("Код ЛР7 на GitHub: ")
+    add_external_link(repository_paragraph, REPOSITORY_URL, REPOSITORY_URL)
     doc.add_heading("Завдання 1", 1)
-    doc.add_paragraph("Побудувати ансамбль двох архітектур детекторів із зваженим злиттям рамок (WBF); "
-                      "порівняти окремі детектори, NMS та WBF; реалізувати стекінг на відкладених "
-                      "прогнозах; перевірити просторовий фактор відстані до будівлі або дороги; "
-                      "провести абляцію й парну статистичну перевірку.")
+    doc.add_paragraph("Побудувати ансамбль детекторів двох архітектур зі зваженим "
+                      "злиттям рамок (WBF); порівняти окремі моделі, NMS і WBF, "
+                      "залежність якості від кількості членів та їхню різноманітність.")
     doc.add_paragraph("Дані: офіційні підмножини TRUDI train/val/test: 231/77/75 кадрів і "
                       "2706/1561/1068 позитивних рамок. Клас container включає tank_container; "
                       "trailer вважається фоном. У TRUDI це переважно вантажні контейнери; "
@@ -447,7 +476,7 @@ def build(data, output, figures, history=None):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--analysis", type=Path, default=Path("results/analysis.json"))
-    parser.add_argument("--output", type=Path, default=Path("Лаб7_Бондар_чернетка.docx"))
+    parser.add_argument("--output", type=Path, default=Path("Лаб7_Бондар_звіт.docx"))
     parser.add_argument("--figures", type=Path, default=Path("results/figures"))
     parser.add_argument("--history", type=Path, default=Path("runs/retinanet_head/history.json"))
     args = parser.parse_args()
