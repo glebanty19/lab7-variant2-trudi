@@ -32,15 +32,14 @@ def export(results: Path, destination: Path):
         if len(predictions) != 75 or len({str(p["image_id"]) for p in predictions}) != 75:
             raise ValueError(f"Unexpected test image count for {name}")
         output = destination / source.name
-        with gzip.open(output, "wt", encoding="utf-8") as stream:
-            json.dump({"configuration": name, "split": "TRUDI aerial test",
-                       "predictions": predictions}, stream, separators=(",", ":"))
+        payload = json.dumps({"configuration": name, "split": "TRUDI aerial test",
+                              "predictions": predictions}, separators=(",", ":"))
+        output.write_bytes(gzip.compress(payload.encode("utf-8"), mtime=0))
         files.append({"name": output.name, "images": len(predictions),
                       "sha256": hashlib.sha256(output.read_bytes()).hexdigest()})
-    (destination.parent / "manifest.json").write_text(
-        json.dumps({"format": "prediction-only JSON compressed with gzip",
-                    "test_images": 75, "aliases": aliases, "files": files}, indent=2) + "\n",
-        encoding="utf-8")
+    manifest = json.dumps({"format": "prediction-only JSON compressed with gzip",
+                           "test_images": 75, "aliases": aliases, "files": files}, indent=2)
+    (destination.parent / "manifest.json").write_bytes((manifest + "\n").encode("utf-8"))
     return files
 
 
